@@ -1,0 +1,137 @@
+//@version=6
+// Gold execution filter. Direction from an oil+yields+dollar composite; entries
+// gated by the validated execution rules (with-move side of session VWAP, no
+// entry while the adverse move extends). Not an alpha signal - it filters a
+// direction you already have. See docs/gold-execution-filter.md.
+indicator("Gold Execution Filter", overlay = true, max_labels_count = 500)
+
+// ─────────── macro bias
+gM = "Macro bias"
+dirMode  = input.string("macro + price agree", "Direction source", options = ["macro only", "price only", "macro + price agree"], group = gM)
+dxySym   = input.symbol("TVC:DXY",    "Dollar",   group = gM)
+y10Sym   = input.symbol("TVC:US10Y",  "10y yield", group = gM)
+wtiSym   = input.symbol("NYMEX:CL1!", "Oil",      group = gM)
+zLen     = input.int(24,  "Driver change length", minval = 2,  group = gM)
+zWin     = input.int(500, "Z-score window",       minval = 50, group = gM)
+wtiW     = input.float(0.5, "Oil weight",         step = 0.1,  group = gM)
+deadband = input.float(0.0, "Macro deadband",     step = 0.1,  group = gM)
+
+// ─────────── execution
+gE = "Execution"
+trendLen = input.int(24, "Price regime lookback",   minval = 2, group = gE)
+lockLen  = input.int(6,  "No-new-extremes lookback", minval = 2, group = gE)
+atrLen   = input.int(14, "ATR length",              minval = 2, group = gE)
+stopATR  = input.float(1.5, "Stop (ATR multiple)",  step = 0.1, group = gE)
+minDisp  = input.float(0.5, "Min displacement from VWAP (ATR)", step = 0.25, group = gE, tooltip = "0 marks every with-move bar; the first bar of a run has ~0 displacement and is worth nothing")
+
+// ─────────── risk
+gR = "Risk"
+acctRoom = input.float(1000, "Account room to the floor ($)", group = gR)
+riskPct  = input.float(15,   "Risk per trade (% of room)",    group = gR)
+ptValue  = input.float(10,   "$ per point per contract",      group = gR, tooltip = "MGC 10, GC 100, MES 5, MNQ 2")
+costRT   = input.float(2.82, "Round-turn cost ($/contract)",  group = gR)
+maxTrades= input.int(3,      "Max entries per session",       group = gR)
+
+// ─────────── consistency
+gC = "Consistency rule"
+totProfit = input.float(0, "Account profit to date ($)", group = gC)
+bestDay   = input.float(0,  "Best day so far ($)",        group = gC)
+capPct    = input.float(20,      "Consistency cap (%)",        group = gC)
+
+// ─────────── macro composite
+f_z(src) =>
+    ch = ta.change(src, zLen)
+    sd = ta.stdev(ch, zWin)
+    sd > 0 ? (ch - ta.sma(ch, zWin)) / sd : 0.0
+
+dxy = fixnan(request.security(dxySym, timeframe.period, close, lookahead = barmerge.lookahead_off))
+y10 = fixnan(request.security(y10Sym, timeframe.period, close, lookahead = barmerge.lookahead_off))
+wti = fixnan(request.security(wtiSym, timeframe.period, close, lookahead = barmerge.lookahead_off))
+
+zDxy = f_z(dxy)
+zY10 = f_z(y10)
+zWti = f_z(wti)
+macro = -zDxy - zY10 + wtiW * zWti
+warm  = bar_index > zWin + zLen
+
+macroUp = macro >  deadband
+macroDn = macro < -deadband
+priceUp = close > close[trendLen]
+
+dirUp = dirMode == "macro only" ? macroUp : dirMode == "price only" ?      priceUp  : macroUp and priceUp
+dirDn = dirMode == "macro only" ? macroDn : dirMode == "price only" ? not priceUp  : macroDn and not priceUp
+
+// ─────────── session VWAP, anchored to the CME trading day
+newSession = ta.change(time_tradingday) != 0
+var float cumPV = 0.0
+var float cumV  = 0.0
+if newSession
+    cumPV := 0.0
+    cumV  := 0.0
+cumPV += hlc3 * nz(volume)
+cumV  += nz(volume)
+vwapS = cumV > 0 ? cumPV / cumV : hlc3
+
+// ─────────── validated gates
+atr      = ta.atr(atrLen)
+aboveV   = close > vwapS
+withMove = dirUp ? aboveV : dirDn ? not aboveV : false
+
+newHigh = high >= ta.highest(high, lockLen)[1]
+newLow  = low  <= ta.lowest(low,  lockLen)[1]
+locked  = dirUp ? newLow : dirDn ? newHigh : true
+
+displaced = math.abs(close - vwapS) >= minDisp * atr
+permitted = warm and (dirUp or dirDn) and withMove and not locked and displaced
+
+var int opps = 0
+if newSession
+    opps := 0
+if permitted and not permitted[1]
+    opps += 1
+
+// ─────────── sizing
+stopPts   = stopATR * atr
+riskDlr   = acctRoom * riskPct / 100
+contracts = stopPts > 0 and ptValue > 0 ? math.floor(riskDlr / (stopPts * ptValue)) : 0
+stopPx    = dirUp ? close - stopPts : close + stopPts
+moveDlr   = atr * ptValue
+costRatio = moveDlr > 0 ? costRT / moveDlr : na
+
+// ─────────── consistency arithmetic
+bar_      = capPct > 0 ? bestDay / (capPct / 100) : na
+gap       = bar_ - totProfit
+backfire  = capPct < 100 ? bestDay / (1 - capPct / 100) : na
+
+// ─────────── plotting
+plot(vwapS, "Session VWAP", color = color.new(color.orange, 0), linewidth = 2)
+bgcolor(warm and (dirUp or dirDn) and not withMove ? color.new(color.red, 92) : na, title = "Against-move: no entry")
+bgcolor(warm and locked and (dirUp or dirDn) ? color.new(color.gray, 92) : na, title = "Adverse move extending")
+bgcolor(permitted ? color.new(color.teal, 88) : na, title = "Entry permitted")
+plotshape(permitted and dirUp, "Long zone",  style = shape.circle, location = location.belowbar, color = color.new(color.teal, 40), size = size.tiny)
+plotshape(permitted and dirDn, "Short zone", style = shape.circle, location = location.abovebar, color = color.new(color.red,  40), size = size.tiny)
+plot(permitted ? stopPx : na, "Stop", color = color.new(color.maroon, 30), style = plot.style_linebr)
+
+alertcondition(permitted and not permitted[1] and dirUp, "Gold: long zone opened", "Gold filter: LONG zone open")
+alertcondition(permitted and not permitted[1] and dirDn, "Gold: short zone opened", "Gold filter: SHORT zone open")
+
+// ─────────── status table
+var table t = table.new(position.top_right, 2, 11, border_width = 1)
+f_row(i, k, v, c) =>
+    table.cell(t, 0, i, k, text_color = color.gray,  text_size = size.small, text_halign = text.align_left)
+    table.cell(t, 1, i, v, text_color = c,           text_size = size.small, text_halign = text.align_right)
+
+if barstate.islast
+    dirTxt = not warm ? "warming up" : dirUp ? "LONG" : dirDn ? "SHORT" : "flat"
+    dirCol = not warm ? color.gray : dirUp ? color.teal : dirDn ? color.red : color.gray
+    f_row(0,  "macro score",   str.tostring(macro, "#.##"), macro > 0 ? color.teal : color.red)
+    f_row(1,  "  dollar / yield / oil", str.tostring(-zDxy, "#.#") + " / " + str.tostring(-zY10, "#.#") + " / " + str.tostring(wtiW * zWti, "#.#"), color.silver)
+    f_row(2,  "direction",     dirTxt, dirCol)
+    f_row(3,  "VWAP side",     not withMove ? "AGAINST - no entry" : displaced ? "with move, displaced" : "with move, too close", not withMove ? color.red : displaced ? color.teal : color.orange)
+    f_row(4,  "adverse move",  locked ? "still extending" : "stalled", locked ? color.red : color.teal)
+    f_row(5,  "zones today",   str.tostring(opps) + " (cap " + str.tostring(maxTrades) + ")", opps >= maxTrades ? color.red : color.silver)
+    f_row(6,  "contracts",     str.tostring(contracts), contracts > 0 ? color.white : color.red)
+    f_row(7,  "stop",          str.tostring(stopPts, "#.#") + " pts  ($" + str.tostring(stopPts * ptValue * math.max(contracts, 1), "#") + ")", color.silver)
+    f_row(8,  "cost / 1 ATR",  str.tostring(costRatio * 100, "#.#") + "%", costRatio > 0.05 ? color.red : color.teal)
+    f_row(9,  "payout gap",    "$" + str.tostring(gap, "#"), gap > 0 ? color.orange : color.teal)
+    f_row(10, "day cap",       "$" + str.tostring(bestDay, "#") + "  backfire >$" + str.tostring(backfire, "#"), color.silver)

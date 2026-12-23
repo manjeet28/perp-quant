@@ -1,0 +1,37 @@
+{
+  "champion": "live-speedrun",
+  "min_sharpe_30d": -0.5,
+  "min_sharpe_90d": 0.0,
+  "configs": [
+    {
+      "name": "live-speedrun",
+      "tsm_n": 168, "tsm_threshold": 25, "binary": true,
+      "daily_vol_target": 0.065, "cushion_mult": 75, "weekend_mult": 0.7,
+      "profit_trigger": 0.015, "profit_trail": 0.010,
+      "rot_coins": "SOLUSDT,XRPUSDT,BNBUSDT,DOGEUSDT,LINKUSDT,ZECUSDT",
+      "rot_top": 2, "rot_vol_target": 0.04
+    },
+    {
+      "name": "tsmf-soft",
+      "tsm_n": 168, "tsm_threshold": 25, "binary": false,
+      "daily_vol_target": 0.065, "cushion_mult": 75, "weekend_mult": 0.7,
+      "profit_trigger": 0.015, "profit_trail": 0.010,
+      "rot_coins": "SOLUSDT,XRPUSDT,BNBUSDT,DOGEUSDT,LINKUSDT,ZECUSDT",
+      "rot_top": 2, "rot_vol_target": 0.04
+    },
+    {
+      "name": "no-sleeve",
+      "tsm_n": 168, "tsm_threshold": 25, "binary": true,
+      "daily_vol_target": 0.065, "cushion_mult": 75, "weekend_mult": 0.7,
+      "profit_trigger": 0.015, "profit_trail": 0.010
+    },
+    {
+      "name": "slow-tsm",
+      "tsm_n": 336, "tsm_threshold": 25, "binary": true,
+      "daily_vol_target": 0.065, "cushion_mult": 75, "weekend_mult": 0.7,
+      "profit_trigger": 0.015, "profit_trail": 0.010,
+      "rot_coins": "SOLUSDT,XRPUSDT,BNBUSDT,DOGEUSDT,LINKUSDT,ZECUSDT",
+      "rot_top": 2, "rot_vol_target": 0.04
+    }
+  ]
+}

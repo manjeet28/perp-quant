@@ -1,0 +1,10 @@
+[
+  {"id":"hyperliquid|xyz:GOLD","provider":"hyperliquid","coin":"xyz:GOLD","class":"index","open_interest_usd":0},
+  {"id":"hyperliquid|xyz:SILVER","provider":"hyperliquid","coin":"xyz:SILVER","class":"index","open_interest_usd":0},
+  {"id":"hyperliquid|xyz:BRENTOIL","provider":"hyperliquid","coin":"xyz:BRENTOIL","class":"index","open_interest_usd":0},
+  {"id":"hyperliquid|xyz:SP500","provider":"hyperliquid","coin":"xyz:SP500","class":"index","open_interest_usd":0},
+  {"id":"hyperliquid|xyz:XYZ100","provider":"hyperliquid","coin":"xyz:XYZ100","class":"index","open_interest_usd":0},
+  {"id":"hyperliquid|xyz:JP225","provider":"hyperliquid","coin":"xyz:JP225","class":"index","open_interest_usd":0},
+  {"id":"lighter|EURUSD","provider":"lighter","coin":"EURUSD","class":"forex","open_interest_usd":0},
+  {"id":"lighter|USDJPY","provider":"lighter","coin":"USDJPY","class":"forex","open_interest_usd":0}
+]

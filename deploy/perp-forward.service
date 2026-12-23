@@ -1,0 +1,17 @@
+[Unit]
+Description=perp-quant forward loop (dry-run unless -live is added)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=perp
+WorkingDirectory=/home/perp/perp-quant
+ExecStart=/home/perp/perp-quant/bin/forward -config config.yaml -interval 1h -calendar data/calendar.json
+Restart=always
+RestartSec=15
+StandardOutput=append:/home/perp/perp-quant/forward.log
+StandardError=append:/home/perp/perp-quant/forward.log
+
+[Install]
+WantedBy=multi-user.target

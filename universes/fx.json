@@ -1,0 +1,4 @@
+[
+  {"id":"lighter|EURUSD","provider":"lighter","coin":"EURUSD","class":"forex","open_interest_usd":0},
+  {"id":"lighter|USDJPY","provider":"lighter","coin":"USDJPY","class":"forex","open_interest_usd":0}
+]

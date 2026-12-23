@@ -1,0 +1,197 @@
+//@version=6
+// Gold execution-filter strategy. Entries come from the validated filter stack
+// (macro direction, with-move side of session VWAP, adverse move stalled,
+// displaced from VWAP). SuperTrend is the trailing exit only - as an entry gate
+// it cut 188 trades to 29 and t from 3.47 to 1.83. See docs/gold-execution-filter.md.
+strategy("Gold Execution Filter",
+     overlay = true, initial_capital = 25000,
+     default_qty_type = strategy.fixed, default_qty_value = 1,
+     commission_type = strategy.commission.cash_per_contract, commission_value = 0.91,
+     slippage = 1, process_orders_on_close = true, calc_on_every_tick = false)
+
+gM = "Macro bias"
+macroTF  = input.timeframe("60", "Macro timeframe", group = gM, tooltip = "Always 60m or higher. TVC:US10Y is fresh on only 26% of 5m bars.")
+dirMode  = input.string("macro + price agree", "Direction source", options = ["macro only", "price only", "macro + price agree"], group = gM)
+dxySym   = input.symbol("TVC:DXY",    "Dollar",    group = gM)
+y10Sym   = input.symbol("TVC:US10Y",  "10y yield", group = gM)
+wtiSym   = input.symbol("NYMEX:CL1!", "Oil",       group = gM)
+zLen     = input.int(24,  "Driver change length", minval = 2,  group = gM)
+zWin     = input.int(500, "Z-score window",       minval = 50, group = gM)
+wtiW     = input.float(0.5, "Oil weight", step = 0.1, group = gM)
+deadband = input.float(0.0, "Macro deadband", step = 0.1, group = gM)
+
+gE = "Execution"
+trendLen = input.int(24,  "Price regime lookback",   minval = 2, group = gE)
+lockLen  = input.int(6,   "No-new-extremes lookback", minval = 2, group = gE)
+atrLen   = input.int(14,  "ATR length",              minval = 2, group = gE)
+stopATR  = input.float(1.5,  "Initial stop (ATR)",   step = 0.1,  group = gE)
+minDisp  = input.float(0.5,  "Min displacement from VWAP (ATR)", step = 0.25, group = gE)
+rr       = input.float(1.8,  "Target (R multiple)",  step = 0.1,  group = gE)
+maxBars  = input.int(96,  "Time stop (bars)", minval = 5, group = gE)
+trailPad = input.float(0.8, "Trail pad (points)", step = 0.1, group = gE)
+
+gST = "SuperTrend trail (exit only)"
+atrPeriod   = input.int(10, "ATR Period", minval = 1, group = gST)
+atrFactor   = input.float(3.0, "ATR Factor", minval = 0.000001, step = 0.1, group = gST)
+trailType   = input.string("Modified", "Trail Type", options = ["Modified", "Unmodified"], group = gST)
+averageType = input.string("Wilder's", "Average Type", options = ["Wilder's", "SMA", "EMA", "WMA"], group = gST)
+anchorTF    = input.timeframe("5", "Anchor Timeframe", group = gST)
+
+gR = "Risk"
+acctRoom  = input.float(1500, "Account room to the floor ($)", group = gR)
+riskPct   = input.float(15,   "Risk per trade (% of room)",    group = gR)
+ptValue   = input.float(10,   "$ per point per contract",      group = gR, tooltip = "MGC 10, GC 100, MES 5")
+maxQty    = input.int(2,      "Max contracts",  minval = 1,    group = gR)
+maxTrades = input.int(3,      "Max entries per session",       group = gR)
+dayCap    = input.float(200,  "Stop trading once day P&L reaches ($)", group = gR, tooltip = "Consistency ceiling. 0 = off.")
+dayStop   = input.float(300,  "Stop trading once day P&L falls to -($)", group = gR)
+
+// ─────────── macro composite, computed on the macro timeframe
+f_z(src) =>
+    ch = ta.change(src, zLen)
+    sd = ta.stdev(ch, zWin)
+    sd > 0 ? (ch - ta.sma(ch, zWin)) / sd : 0.0
+
+zDxy = request.security(dxySym, macroTF, f_z(close), lookahead = barmerge.lookahead_off)
+zY10 = request.security(y10Sym, macroTF, f_z(close), lookahead = barmerge.lookahead_off)
+zWti = request.security(wtiSym, macroTF, f_z(close), lookahead = barmerge.lookahead_off)
+macro = -nz(zDxy) - nz(zY10) + wtiW * nz(zWti)
+warm  = bar_index > 200 and not na(zDxy)
+
+macroUp = macro >  deadband
+macroDn = macro < -deadband
+priceUp = close > close[trendLen]
+dirUp = dirMode == "macro only" ? macroUp : dirMode == "price only" ?     priceUp : macroUp and priceUp
+dirDn = dirMode == "macro only" ? macroDn : dirMode == "price only" ? not priceUp : macroDn and not priceUp
+
+// ─────────── session VWAP on the CME trading day
+newSession = ta.change(time_tradingday) != 0
+var float cumPV = 0.0
+var float cumV  = 0.0
+if newSession
+    cumPV := 0.0
+    cumV  := 0.0
+var float cumTP = 0.0
+var int   nBars  = 0
+if newSession
+    cumTP := 0.0
+    nBars := 0
+cumPV += hlc3 * nz(volume)
+cumV  += nz(volume)
+cumTP += hlc3
+nBars += 1
+hasVol = cumV > 0
+// no traded volume on this feed (spot metals, some CFDs) -> session TWAP, which
+// tested marginally better than VWAP anyway (t 2.54 vs 1.69 on CME gold)
+vwapS = hasVol ? cumPV / cumV : cumTP / nBars
+
+// ─────────── SuperTrend, exit trail only
+f_ma(float src, int len, string avgType) =>
+    switch avgType
+        "SMA" => ta.sma(src, len)
+        "EMA" => ta.ema(src, len)
+        "WMA" => ta.wma(src, len)
+        => ta.rma(src, len)
+
+f_atrTrail() =>
+    hiLo = math.min(high - low, 1.5 * ta.sma(high - low, atrPeriod))
+    hRef = low  <= high[1] ? high - close[1] : (high - close[1]) - 0.5 * (low - high[1])
+    lRef = high >= low[1]  ? close[1] - low  : (close[1] - low)  - 0.5 * (low[1] - high)
+    tr   = trailType == "Modified" ? math.max(hiLo, math.max(hRef, lRef)) : ta.tr(true)
+    loss = atrFactor * f_ma(tr, atrPeriod, averageType)
+    var int st = 0
+    var float tl = na
+    ps = nz(st[1], 0)
+    pt = tl[1]
+    if ps == 0
+        st := na(loss) ? 0 : 1
+        tl := na(loss) ? na : close - loss
+    else if ps == 1
+        if close > pt
+            st := 1
+            tl := math.max(pt, close - loss)
+        else
+            st := -1
+            tl := close + loss
+    else
+        if close < pt
+            st := -1
+            tl := math.min(pt, close + loss)
+        else
+            st := 1
+            tl := close - loss
+    [tl[1], st[1]]
+
+[stTrail, stState] = request.security(syminfo.tickerid, anchorTF, f_atrTrail(), lookahead = barmerge.lookahead_on)
+
+// ─────────── validated gates
+atr       = ta.atr(atrLen)
+aboveV    = close > vwapS
+withMove  = dirUp ? aboveV : dirDn ? not aboveV : false
+newHigh   = high >= ta.highest(high, lockLen)[1]
+newLow    = low  <= ta.lowest(low,  lockLen)[1]
+locked    = dirUp ? newLow : dirDn ? newHigh : true
+displaced = math.abs(close - vwapS) >= minDisp * atr
+permitted = warm and (dirUp or dirDn) and withMove and not locked and displaced
+
+var int opps = 0
+var float dayAnchor = na
+if newSession
+    opps := 0
+    dayAnchor := strategy.equity
+dayPnl = na(dayAnchor) ? 0.0 : strategy.equity - dayAnchor
+if permitted and not permitted[1]
+    opps += 1
+
+capHit  = (dayCap  > 0 and dayPnl >=  dayCap) or (dayStop > 0 and dayPnl <= -dayStop)
+flat    = strategy.position_size == 0
+canOpen = permitted and flat and opps <= maxTrades and not capHit and barstate.isconfirmed
+
+// ─────────── sizing
+stopPts = stopATR * atr
+qty     = stopPts > 0 and ptValue > 0 ? math.min(maxQty, math.max(1, math.floor((acctRoom * riskPct / 100) / (stopPts * ptValue)))) : 1
+
+var float riskPts = na
+var int   barsIn  = 0
+barsIn := flat ? 0 : barsIn + 1
+
+if canOpen and dirUp
+    riskPts := stopPts
+    strategy.entry("L", strategy.long, qty = qty)
+if canOpen and dirDn
+    riskPts := stopPts
+    strategy.entry("S", strategy.short, qty = qty)
+
+// one exit order per side, updated each bar - never a second id against the same entry
+if strategy.position_size > 0
+    strategy.exit("L-x", "L", stop = math.min(stTrail - trailPad, strategy.position_avg_price), limit = strategy.position_avg_price + riskPts * rr)
+if strategy.position_size < 0
+    strategy.exit("S-x", "S", stop = math.max(stTrail + trailPad, strategy.position_avg_price), limit = strategy.position_avg_price - riskPts * rr)
+if not flat and barsIn >= maxBars
+    strategy.close_all("time stop")
+
+// ─────────── visuals
+plot(vwapS, "Session anchor", color = hasVol ? color.new(color.orange, 0) : color.new(color.yellow, 30), linewidth = 2)
+plot(stTrail, "SuperTrend exit trail", color = stState == 1 ? color.new(color.green, 40) : color.new(color.red, 40), linewidth = 1)
+bgcolor(permitted ? color.new(color.teal, 90) : na, title = "Entry permitted")
+bgcolor(warm and (dirUp or dirDn) and not withMove ? color.new(color.red, 93) : na, title = "Against the move")
+bgcolor(capHit ? color.new(color.yellow, 88) : na, title = "Daily cap reached")
+
+var table t = table.new(position.top_right, 2, 11, border_width = 1)
+f_row(i, k, v, c) =>
+    table.cell(t, 0, i, k, text_color = color.gray, text_size = size.small, text_halign = text.align_left)
+    table.cell(t, 1, i, v, text_color = c, text_size = size.small, text_halign = text.align_right)
+if barstate.islast
+    dirTxt = not warm ? "warming up" : dirUp ? "LONG" : dirDn ? "SHORT" : "flat"
+    dirCol = not warm ? color.gray : dirUp ? color.teal : dirDn ? color.red : color.gray
+    f_row(0, "macro score", str.tostring(macro, "#.##"), macro > 0 ? color.teal : color.red)
+    f_row(1, "  dxy / y10 / oil", str.tostring(-nz(zDxy), "#.#") + " / " + str.tostring(-nz(zY10), "#.#") + " / " + str.tostring(wtiW * nz(zWti), "#.#"), color.silver)
+    f_row(2, "direction", dirTxt, dirCol)
+    f_row(3, "VWAP side", not withMove ? "AGAINST" : displaced ? "with + displaced" : "too close", not withMove ? color.red : displaced ? color.teal : color.orange)
+    f_row(4, "adverse move", locked ? "extending" : "stalled", locked ? color.red : color.teal)
+    f_row(5, "entries today", str.tostring(opps) + " / " + str.tostring(maxTrades), opps >= maxTrades ? color.red : color.silver)
+    f_row(6, "day P&L", "$" + str.tostring(dayPnl, "#") + (dayCap > 0 ? "  cap $" + str.tostring(dayCap, "#") : ""), capHit ? color.red : color.silver)
+    f_row(7, "contracts", str.tostring(qty), color.white)
+    f_row(8, "stop", str.tostring(stopPts, "#.#") + " pts ($" + str.tostring(stopPts * ptValue * qty, "#") + ")", color.silver)
+    f_row(9, "anchor", hasVol ? "session VWAP" : "session TWAP (no volume)", hasVol ? color.teal : color.orange)
+    f_row(10, "symbol", syminfo.ticker, str.contains(syminfo.ticker, "GC") ? color.teal : color.orange)

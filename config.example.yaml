@@ -1,0 +1,35 @@
+# Copy to config.yaml and adjust. config.yaml is gitignored.
+# Sandbox by default; switch base_url to https://developers.myfundedperpetuals.com
+# and export a fp_live_ key only after forward-testing holds up.
+base_url: https://sandbox.myfundedperpetuals.com
+stream_url: wss://api-stream.myfundedperpetuals.com/v1/market-data
+api_key_env: FP_API_KEY
+account_id: ""
+data_dir: data
+
+markets:
+  - id: binance|BTCUSDT
+    provider: binance
+    coin: BTCUSDT
+    class: crypto
+  - id: binance|ETHUSDT
+    provider: binance
+    coin: ETHUSDT
+    class: crypto
+
+intervals: ["1m", "5m", "1h"]
+
+risk:
+  starting_balance: 100000
+  daily_loss_pct: 3
+  max_drawdown_pct: 5
+  buffer_pct: 25
+  max_position_notional: 20000
+
+engine:
+  interval: 1m
+  leverage: 2
+  margin_mode: cross
+  rebalance_frac: 0.10
+  slippage_tol_bps: 20
+  min_order_notional: 100
